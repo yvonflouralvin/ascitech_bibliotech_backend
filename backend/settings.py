@@ -126,6 +126,7 @@ INSTALLED_APPS = [
     'users',
     'school',
     'backoffice',
+    'activity',
 ]
 
 MIDDLEWARE = [
@@ -326,6 +327,10 @@ CORS_ALLOWED_ORIGINS = with_scheme(
     )
 )
 
+
+# Fuseau des statistiques d'usage (heures de lecture, jours) : celui des
+# etablissements, et non UTC, sinon une lecture a 23 h tomberait le lendemain.
+STATS_TIME_ZONE = os.environ.get("STATS_TIME_ZONE", "Africa/Kinshasa")
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),

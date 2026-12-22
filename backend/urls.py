@@ -40,6 +40,8 @@ urlpatterns = [
 
     # Administration (application Next.js), reservee aux comptes is_staff.
     path('api/apps/admin/', include('backoffice.urls')),
+    # Mesure d'usage envoyee par les applications (sessions de lecture).
+    path('api/apps/activity/', include('activity.urls')),
 
     path('api/apps/', include('school.urls')),
 ]

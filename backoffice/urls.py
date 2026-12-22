@@ -13,5 +13,8 @@ router.register('users', views.UserViewSet, basename='admin-user')
 urlpatterns = [
     path('me/', views.MeView.as_view(), name='admin-me'),
     path('stats/', views.StatsView.as_view(), name='admin-stats'),
+    path('activity/live/', views.ActivityLiveView.as_view(), name='admin-activity-live'),
+    path('activity/summary/', views.ActivitySummaryView.as_view(), name='admin-activity-summary'),
+    path('activity/overview/', views.ActivityOverviewView.as_view(), name='admin-activity-overview'),
     *router.urls,
 ]

@@ -22,6 +22,7 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from activity import stats as activity_stats
 from school import content
 from school.models import Book, Category, Class, Student
 
@@ -84,6 +85,34 @@ class MeView(AdminViewMixin, APIView):
 
 
 # --- Tableau de bord ---------------------------------------------------------
+
+
+def _days(request, default=30):
+    try:
+        return max(1, min(int(request.query_params.get('days', default)), activity_stats.MAX_DAYS))
+    except ValueError:
+        return default
+
+
+class ActivityLiveView(AdminViewMixin, APIView):
+    """GET /admin/activity/live/ — eleves connectes et lectures en cours."""
+
+    def get(self, request):
+        return Response(activity_stats.live())
+
+
+class ActivitySummaryView(AdminViewMixin, APIView):
+    """GET /admin/activity/summary/ — en direct, aujourd'hui, 7 jours."""
+
+    def get(self, request):
+        return Response(activity_stats.dashboard_summary())
+
+
+class ActivityOverviewView(AdminViewMixin, APIView):
+    """GET /admin/activity/overview/?days=30 — statistiques detaillees."""
+
+    def get(self, request):
+        return Response(activity_stats.overview(_days(request)))
 
 
 class StatsView(AdminViewMixin, APIView):
@@ -285,6 +314,11 @@ class BookViewSet(AdminViewMixin, viewsets.ModelViewSet):
         response['Cache-Control'] = 'private, max-age=300'
         return response
 
+    @action(detail=True, methods=['get'])
+    def activity(self, request, id=None):
+        """Lecteurs du livre et temps passe, sur `days` jours."""
+        return Response(activity_stats.book_activity(self.get_object(), _days(request)))
+
     @action(detail=False, methods=['post'], parser_classes=[JSONParser])
     def bulk(self, request):
         """Action groupee : `{"action": "clear_categories" | "delete", "ids": [...]}`."""
@@ -368,6 +402,11 @@ class StudentViewSet(AdminViewMixin, viewsets.ModelViewSet):
             student.delete()
         else:
             user.delete()
+
+    @action(detail=True, methods=['get'], url_path='activity')
+    def activity(self, request, pk=None):
+        """Temps passe par l'eleve dans l'application et sur chaque livre."""
+        return Response(activity_stats.student_activity(self.get_object(), _days(request)))
 
     @action(detail=False, methods=['post'], url_path='import', parser_classes=[MultiPartParser])
     def import_csv(self, request):
