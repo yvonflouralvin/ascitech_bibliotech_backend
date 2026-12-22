@@ -241,3 +241,16 @@ class AdminEndpointTests(ActivityTestCase):
     def test_students_cannot_read_stats(self):
         self.client.force_authenticate(self.amani.user)
         self.assertEqual(self.client.get(f'{ADMIN}/activity/overview/').status_code, 403)
+
+
+class PurgeTests(ActivityTestCase):
+    def test_purge_removes_only_old_sessions(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        old = self.record(self.amani, 'app', minutes_ago=60 * 24 * 800)
+        recent = self.record(self.amani, 'app')
+        call_command('purge_activity', stdout=StringIO())
+        self.assertFalse(ActivitySession.objects.filter(id=old.id).exists())
+        self.assertTrue(ActivitySession.objects.filter(id=recent.id).exists())
