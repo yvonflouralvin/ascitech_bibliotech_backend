@@ -124,7 +124,8 @@ INSTALLED_APPS = [
     'django_filters',
     'corsheaders',
     'users',
-    'school'
+    'school',
+    'backoffice',
 ]
 
 MIDDLEWARE = [

@@ -24,6 +24,11 @@ from rest_framework_simplejwt.views import (
 from django.conf import settings
 from django.conf.urls.static import static
 
+# L'administration Django reste en secours, reservee aux superutilisateurs :
+# le travail courant se fait dans l'administration Next.js.
+admin.site.has_permission = lambda request: request.user.is_active and request.user.is_superuser
+admin.site.site_header = "Bibliotech — administration de secours"
+
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/apps/auth/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
@@ -32,6 +37,9 @@ urlpatterns = [
 
     # Users endpoints
     path('api/apps/users/', include('users.urls')),
+
+    # Administration (application Next.js), reservee aux comptes is_staff.
+    path('api/apps/admin/', include('backoffice.urls')),
 
     path('api/apps/', include('school.urls')),
 ]
