@@ -13,6 +13,7 @@ import uuid
 from django.contrib.auth import get_user_model
 from django.db.models import Count, Q
 from django.http import HttpResponse
+from django.utils import translation
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -46,7 +47,23 @@ class AdminPagination(PageNumberPagination):
 
 
 class AdminViewMixin:
+    """Permission commune, et messages d'erreur en francais.
+
+    Le projet est en `en-us` : changer `LANGUAGE_CODE` modifierait aussi les
+    messages de l'API des eleves. La langue n'est donc activee que le temps
+    d'une requete de l'administration.
+    """
+
     permission_classes = [IsAdminAccount]
+
+    def initial(self, request, *args, **kwargs):
+        translation.activate('fr')
+        super().initial(request, *args, **kwargs)
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        translation.deactivate()
+        return response
 
 
 def _flag(request, name):

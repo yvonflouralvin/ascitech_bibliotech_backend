@@ -10,6 +10,7 @@ from django.db import transaction
 from django.core.validators import FileExtensionValidator
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.validators import UniqueValidator
 
 from school.models import (
     COVER_IMAGE_EXTENSIONS,
@@ -238,6 +239,9 @@ class ClassSerializer(serializers.ModelSerializer):
     class Meta:
         model = Class
         fields = ['id', 'name', 'description', 'student_count', 'book_count']
+        extra_kwargs = {
+            'name': {'validators': [UniqueValidator(Class.objects.all(), "Une classe porte déjà ce nom.", lookup='iexact')]},
+        }
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -247,6 +251,9 @@ class CategorySerializer(serializers.ModelSerializer):
         model = Category
         fields = ['id', 'name', 'slug', 'description', 'order', 'book_count']
         read_only_fields = ['slug']
+        extra_kwargs = {
+            'name': {'validators': [UniqueValidator(Category.objects.all(), "Un domaine porte déjà ce nom.", lookup='iexact')]},
+        }
 
 
 # --- Eleves ------------------------------------------------------------------

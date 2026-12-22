@@ -294,8 +294,9 @@ class ClassAndCategoryTests(AdminTestCase):
 
         created = self.client.post(f'{API}/classes/', {'name': '3e C'}, format='json')
         self.assertEqual(created.status_code, 201)
-        duplicate = self.client.post(f'{API}/classes/', {'name': '3e C'}, format='json')
+        duplicate = self.client.post(f'{API}/classes/', {'name': '3E c'}, format='json')
         self.assertEqual(duplicate.status_code, 400)
+        self.assertEqual(duplicate.json()['name'], ["Une classe porte déjà ce nom."])
 
         self.client.delete(f'{API}/classes/{self.class_a.id}/')
         self.assertIsNone(Student.objects.get(user=user).school_class)
@@ -459,6 +460,18 @@ class UserTests(AdminTestCase):
         emails = lambda role: {u['email'] for u in self.client.get(f'{API}/users/?role={role}').json()['results']}  # noqa: E731
         self.assertEqual(emails('admin'), {'biblio@ecole.cd', 'root@ecole.cd'})
         self.assertEqual(emails('student'), {'parent@ecole.cd'})
+
+
+class LanguageTests(AdminTestCase):
+    def test_admin_errors_are_in_french(self):
+        response = self.client.post(f'{API}/students/', {'email': 'pas-un-email'}, format='json')
+        self.assertEqual(response.json()['full_name'], ['Ce champ est obligatoire.'])
+
+    def test_student_api_keeps_its_language(self):
+        self.client.post(f'{API}/students/', {}, format='json')
+        self.client.force_authenticate(None)
+        response = self.client.get('/api/apps/books/')
+        self.assertIn('Authentication credentials', response.json()['detail'])
 
 
 class StatsTests(AdminTestCase):
