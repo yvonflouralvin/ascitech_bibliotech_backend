@@ -152,6 +152,10 @@ class Book(models.Model):
         default='pending'
     )
 
+    # Champs pour le lien temporaire
+    download_token = models.CharField(max_length=255, blank=True, null=True)
+    download_token_expires_at = models.DateTimeField(blank=True, null=True)
+
     # Page utilisee comme couverture dans le catalogue.
     # 0 = aucune page exploitable : le client affiche une couverture generee
     # (degrade, titre, auteur). C'est le cas des EPUB, dont la conversion en
@@ -164,7 +168,6 @@ class Book(models.Model):
             "0 pour afficher une couverture generee automatiquement."
         ),
     )
-
 
     class Meta:
         verbose_name = 'Book'

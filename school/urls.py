@@ -4,6 +4,7 @@ from .views import (
     BookAvailabilityAPIView,
     BookCoverAPIView,
     BookDetailAPIView,
+    BookDownloadView,
     BookListAPIView,
     BookPageByBookAndOrderAPIView,
     BookPagesByBookAPIView,
@@ -28,4 +29,7 @@ urlpatterns = [
         BookPageByBookAndOrderAPIView.as_view(),
         name='book-page-by-book-and-order',
     ),
+
+    # Fichier source du livre (EPUB)
+    path('books/<uuid:book_id>/download/', BookDownloadView.as_view(), name='book-download'),
 ]

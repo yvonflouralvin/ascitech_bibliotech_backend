@@ -23,6 +23,9 @@ RUN pip install --upgrade pip \
 # --- Code ---
 COPY . .
 
+# Le dossier doit exister avant collectstatic.
+RUN mkdir -p /app/staticfiles
+
 # --- Port ---
 EXPOSE 8000
 

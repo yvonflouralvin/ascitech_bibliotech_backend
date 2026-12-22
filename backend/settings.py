@@ -51,11 +51,22 @@ def with_scheme(origins, default_scheme="https"):
     return normalized
 
 
+def env_flag(name, default=False):
+    """Lit un booleen depuis l'environnement.
+
+    Accepte les ecritures usuelles (`True`, `1`, `yes`, `on`) : les
+    deploiements existants utilisent `DEBUG=True` en developpement et `DEBUG=1`
+    en production, et les deux doivent etre compris de la meme facon.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"true", "1", "yes", "on"}
+
+
 # SECURITY WARNING: don't run with debug turned on in production!
 # Par defaut False : un deploiement qui oublie la variable reste sur la config sure.
-# Note : l'ancienne ecriture `os.environ.get('DEBUG', "True") == True` comparait une
-# chaine a un booleen et valait donc toujours False, quelle que soit la variable.
-DEBUG = os.environ.get("DEBUG", "False") == "True"
+DEBUG = env_flag("DEBUG", default=False)
 
 # SECURITY WARNING: keep the secret key used in production secret!
 # En production la variable DJANGO_SECRET_KEY est obligatoire ; en dev une cle
@@ -69,9 +80,17 @@ if not SECRET_KEY:
             "python -c 'from django.core.management.utils import get_random_secret_key; "
             "print(get_random_secret_key())'"
         )
+    import warnings
+
     from django.core.management.utils import get_random_secret_key
 
     SECRET_KEY = get_random_secret_key()
+    warnings.warn(
+        "DJANGO_SECRET_KEY absente : une cle jetable est generee au demarrage. "
+        "Les sessions et les jetons JWT sont invalides a chaque redemarrage — "
+        "definissez la variable sur tout environnement partage.",
+        RuntimeWarning,
+    )
 
 DEFAULT_ALLOWED_HOSTS = [
     "bibliotech.cd",

@@ -277,6 +277,24 @@ class BookAccessControlTests(TestCase):
     def test_anonymous_access_is_denied(self):
         self.assertEqual(self.client.get(reverse("book-list")).status_code, 401)
 
+    def test_download_of_forbidden_book_is_404(self):
+        """Le telechargement du fichier obeit au meme controle d'acces que le reste."""
+        self.forbidden.book_file = "books/interdit.epub"
+        self.forbidden.save()
+
+        self.auth(self.student_user)
+        url = reverse("book-download", kwargs={"book_id": self.forbidden.id})
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_download_without_file_is_404(self):
+        self.auth(self.student_user)
+        url = reverse("book-download", kwargs={"book_id": self.allowed.id})
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_download_requires_authentication(self):
+        url = reverse("book-download", kwargs={"book_id": self.allowed.id})
+        self.assertEqual(self.client.get(url).status_code, 401)
+
     def test_book_file_path_is_null_without_file(self):
         self.auth(self.student_user)
         book = self.client.get(reverse("book-list")).json()[0]

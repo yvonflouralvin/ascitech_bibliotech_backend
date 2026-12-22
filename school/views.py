@@ -1,3 +1,9 @@
+import datetime
+
+from django.conf import settings
+from django.http import FileResponse
+from django.utils import timezone
+from itsdangerous import URLSafeSerializer
 from rest_framework import generics, status
 from rest_framework.exceptions import NotFound
 from rest_framework.permissions import IsAuthenticated
@@ -222,4 +228,58 @@ class BookAvailabilityAPIView(AccessibleBookMixin, APIView):
                 "available_pages": available,
                 "has_content": available > 0,
             }
+        )
+
+
+# Signature des liens de telechargement temporaires.
+download_link_serializer = URLSafeSerializer(settings.SECRET_KEY, salt="book-download")
+
+#: Duree de validite d'un lien de telechargement, et marge en dessous de
+#: laquelle on en regenere un plutot que de servir un jeton presque expire.
+DOWNLOAD_TOKEN_LIFETIME = datetime.timedelta(minutes=5)
+DOWNLOAD_TOKEN_MIN_VALIDITY = datetime.timedelta(minutes=3)
+
+
+class BookDownloadView(AccessibleBookMixin, APIView):
+    """GET /api/apps/books/<uuid:book_id>/download/
+
+    Sert le fichier source du livre (EPUB). Le controle d'acces par classe
+    s'applique ici aussi : un eleve ne peut pas telecharger le fichier d'un
+    livre qui ne lui est pas destine.
+    """
+
+    def get(self, request, book_id):
+        book = self.get_book_or_404(book_id)
+
+        now = timezone.now()
+        needs_new_token = (
+            not book.download_token
+            or not book.download_token_expires_at
+            or book.download_token_expires_at - now < DOWNLOAD_TOKEN_MIN_VALIDITY
+        )
+
+        if needs_new_token:
+            expires_at = now + DOWNLOAD_TOKEN_LIFETIME
+            book.download_token = download_link_serializer.dumps(
+                {"book": str(book.id), "exp": int(expires_at.timestamp())}
+            )
+            book.download_token_expires_at = expires_at
+            book.save(update_fields=["download_token", "download_token_expires_at"])
+
+        if not book.book_file:
+            return Response(
+                {"detail": "Fichier indisponible."}, status=status.HTTP_404_NOT_FOUND
+            )
+
+        try:
+            handle = book.book_file.open("rb")
+        except (OSError, ValueError):
+            return Response(
+                {"detail": "Fichier indisponible."}, status=status.HTTP_404_NOT_FOUND
+            )
+
+        return FileResponse(
+            handle,
+            content_type="application/epub+zip",
+            as_attachment=False,
         )
