@@ -3,6 +3,7 @@ from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.utils.html import format_html
 
+from . import content
 from .models import Book, BookPage, Category, Class, Student
 
 User = get_user_model()
@@ -38,6 +39,15 @@ class BookPageAdmin(admin.ModelAdmin):
     search_fields = ('title',)
 
 
+class CoverImageInput(forms.ClearableFileInput):
+    """Widget de la page de garde : fichier actuel affiche sans lien."""
+
+    template_name = 'school/widgets/cover_image_input.html'
+
+    def is_initial(self, value):
+        return bool(value and getattr(value, 'name', None))
+
+
 @admin.register(Book)
 class BookAdmin(admin.ModelAdmin):
      # ✅ Colonnes affichées dans la liste
@@ -61,6 +71,7 @@ class BookAdmin(admin.ModelAdmin):
         'processing_error',
         'created_at',
         'updated_at',
+        'cover_preview',
     )
 
      # allowed_classes reste modifiable
@@ -88,13 +99,15 @@ class BookAdmin(admin.ModelAdmin):
             ),
         }),
         ('Couverture', {
-            'fields': ('cover_page',),
+            'fields': ('cover_image', 'cover_preview', 'cover_page'),
             'description': (
-                "Numéro de la page utilisée comme couverture dans le catalogue. "
-                "Mettre <strong>0</strong> pour afficher une couverture générée "
-                "automatiquement (dégradé, titre et auteur) — c’est la valeur "
-                "par défaut des livres au format EPUB, dont les premières pages "
-                "converties sont blanches."
+                "<strong>Page de garde</strong> : image affichée dans le catalogue. "
+                "Elle est <strong>obligatoire pour un EPUB</strong> et facultative "
+                "pour un PDF ; quand elle est fournie, elle remplace la page de "
+                "couverture.<br>"
+                "Sans page de garde, le catalogue utilise la page dont le numéro "
+                "est indiqué ci-dessous. Mettre <strong>0</strong> pour afficher "
+                "une couverture générée automatiquement (dégradé, titre et auteur)."
             ),
         }),
         ('Métadonnées (auto)', {
@@ -102,11 +115,34 @@ class BookAdmin(admin.ModelAdmin):
         }),
     )
 
+    def formfield_for_dbfield(self, db_field, request, **kwargs):
+        if db_field.name == 'cover_image':
+            kwargs['widget'] = CoverImageInput(attrs={'accept': 'image/jpeg,image/png,image/webp'})
+        return super().formfield_for_dbfield(db_field, request, **kwargs)
+
     @admin.display(description="Couverture")
     def cover_source(self, obj):
+        if obj.cover_image:
+            return "page de garde"
         if obj.cover_page == 0:
             return "générée"
         return f"page {obj.cover_page}"
+
+    @admin.display(description="Aperçu")
+    def cover_preview(self, obj):
+        # Les pages de garde n'ont pas d'URL publique : l'apercu est une
+        # vignette integree a la page.
+        path = content.cover_image_path(obj) if obj and obj.pk else None
+        thumbnail = content.build_thumbnail(path, 160) if path else None
+        if thumbnail is None:
+            return format_html('<span style="color:gray;">aucune page de garde</span>')
+        payload, mime = thumbnail
+        return format_html(
+            '<img src="data:{};base64,{}" alt="Page de garde" '
+            'style="max-width:160px;border:1px solid #ddd;border-radius:4px;">',
+            mime,
+            payload,
+        )
 
     # ✅ Affichage coloré et lisible du status
     def status_colored(self, obj):

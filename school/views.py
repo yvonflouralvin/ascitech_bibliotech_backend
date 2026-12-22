@@ -152,9 +152,14 @@ class BookCoverAPIView(AccessibleBookMixin, APIView):
     def get(self, request, book_id):
         book = self.get_book_or_404(book_id)
 
-        # `cover_page` est reglable dans l'administration : 0 signifie qu'aucune
-        # page ne convient et que le client doit dessiner sa couverture generee.
-        path = content.resolve_cover(book_id, book.cover_page)
+        # Ordre de priorite :
+        # 1. la page de garde envoyee dans l'administration (obligatoire pour
+        #    les EPUB) ;
+        # 2. la page `cover_page` du livre converti. 0 signifie qu'aucune page
+        #    ne convient et que le client doit dessiner sa couverture generee.
+        path = content.cover_image_path(book) or content.resolve_cover(
+            book_id, book.cover_page
+        )
 
         if path is None:
             return Response(

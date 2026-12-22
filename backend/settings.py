@@ -253,6 +253,13 @@ BOOKS_CONTENT_ROOT = Path(
     os.environ.get("BOOKS_CONTENT_ROOT", BASE_DIR / "books_content")
 )
 
+# Pages de garde envoyees depuis l'administration (`Book.cover_image`). Rangees
+# dans le volume du contenu des livres, persistant et non public : l'image n'est
+# servie qu'a travers `/cover/`, donc avec le controle d'acces par classe.
+BOOKS_COVER_ROOT = Path(
+    os.environ.get("BOOKS_COVER_ROOT", BOOKS_CONTENT_ROOT / "covers")
+)
+
 # Cache disque des vignettes de couverture. Place hors de BOOKS_CONTENT_ROOT,
 # qui peut etre monte en lecture seule.
 BOOKS_THUMBNAIL_ROOT = Path(

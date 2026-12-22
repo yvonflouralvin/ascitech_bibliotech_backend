@@ -145,6 +145,25 @@ def resolve_cover(book_id, cover_page: int = 1) -> Path | None:
     return pages[min(pages)]
 
 
+def cover_image_path(book) -> Path | None:
+    """Page de garde envoyee depuis l'administration, si le fichier existe.
+
+    Le nom est fixe par le modele (`<uuid>.<ext>`), mais on verifie qu'il reste
+    dans `BOOKS_COVER_ROOT` : une valeur alteree en base ne doit pas permettre
+    de lire un autre fichier du serveur.
+    """
+    if not book.cover_image:
+        return None
+    root = Path(settings.BOOKS_COVER_ROOT).resolve()
+    try:
+        path = (root / book.cover_image.name).resolve()
+    except (OSError, ValueError):
+        return None
+    if path.parent != root or path.suffix.lower() not in BINARY_SUFFIXES:
+        return None
+    return path if path.is_file() else None
+
+
 def read_page_payload(path: Path) -> str:
     """Contenu base64 d'un fichier de page, quelle que soit son extension."""
     if path.suffix.lower() in BINARY_SUFFIXES:

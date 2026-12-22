@@ -1,5 +1,12 @@
 from django.db import models
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.core.files.storage import FileSystemStorage
+from django.core.validators import FileExtensionValidator
+from django.utils.deconstruct import deconstructible
 import uuid
 import os
 from django.utils.text import slugify
@@ -13,6 +20,46 @@ def book_file_upload_path(instance, filename):
     """
     ext = os.path.splitext(filename)[1]  # .pdf, .epub, etc.
     return f'books/{instance.id}{ext}'
+
+COVER_IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp']
+COVER_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
+
+@deconstructible
+class CoverImageStorage(FileSystemStorage):
+    """Stockage des pages de garde dans `BOOKS_COVER_ROOT`.
+
+    Le dossier est lu a chaque acces plutot que fige au chargement du modele,
+    pour suivre `override_settings` dans les tests. Pas d'URL publique : les
+    images passent par `/cover/`, qui applique le controle d'acces.
+    """
+
+    @property
+    def base_location(self):
+        return settings.BOOKS_COVER_ROOT
+
+    @property
+    def location(self):
+        return os.path.abspath(settings.BOOKS_COVER_ROOT)
+
+    @property
+    def base_url(self):
+        return None
+
+
+def cover_image_upload_path(instance, filename):
+    """`<uuid>.<ext>` : une seule page de garde par livre."""
+    ext = os.path.splitext(filename)[1].lower()
+    return f'{instance.id}{ext}'
+
+
+def validate_cover_size(image):
+    if image.size > COVER_IMAGE_MAX_BYTES:
+        raise ValidationError(
+            "L'image dépasse 5 Mo. Réduisez-la avant de l'envoyer "
+            "(une largeur de 1200 pixels suffit)."
+        )
+
 
 class Class(models.Model):
     name = models.CharField(max_length=100, unique=True)
@@ -169,12 +216,51 @@ class Book(models.Model):
         ),
     )
 
+    # Page de garde fournie par l'operateur. Prioritaire sur `cover_page` :
+    # c'est la seule couverture fiable des EPUB, dont la conversion en images
+    # commence par des pages blanches. Obligatoire pour un EPUB (voir `clean`),
+    # facultative pour les autres formats.
+    cover_image = models.ImageField(
+        upload_to=cover_image_upload_path,
+        storage=CoverImageStorage(),
+        blank=True,
+        null=True,
+        validators=[
+            FileExtensionValidator(COVER_IMAGE_EXTENSIONS),
+            validate_cover_size,
+        ],
+        verbose_name="Page de garde",
+        help_text=(
+            "Image JPEG, PNG ou WebP, 5 Mo maximum. "
+            "Obligatoire pour un EPUB, facultative pour un PDF."
+        ),
+    )
+
     class Meta:
         verbose_name = 'Book'
         verbose_name_plural = 'Books'
 
     def __str__(self):
         return self.title
+
+    def clean(self):
+        super().clean()
+        if self.book_format == 'epub' and not self.cover_image:
+            raise ValidationError({
+                'cover_image': (
+                    "La page de garde est obligatoire pour un livre EPUB : "
+                    "sans elle, le catalogue n'affiche qu'une couverture générée."
+                ),
+            })
+
+    @staticmethod
+    def _delete_file(field_file):
+        try:
+            path = field_file.path
+        except (ValueError, NotImplementedError):
+            return
+        if os.path.isfile(path):
+            os.remove(path)
 
     def save(self, *args, **kwargs):
         # Un EPUB n'a pas de page de garde exploitable : sa couverture est
@@ -198,6 +284,11 @@ class Book(models.Model):
                 if old.book_file and old.book_file != self.book_file:
                     if os.path.isfile(old.book_file.path):
                         os.remove(old.book_file.path)
+                # Remplacee ou retiree : l'ancienne image est supprimee AVANT
+                # l'enregistrement, pour que la nouvelle reprenne le nom
+                # `<uuid>.<ext>` au lieu d'un nom suffixe aleatoirement.
+                if old.cover_image and old.cover_image != self.cover_image:
+                    self._delete_file(old.cover_image)
             except Book.DoesNotExist:
                 pass
 
@@ -224,3 +315,11 @@ class BookPage(models.Model):
 
     def __str__(self):
         return f"{self.title} (Page {self.order})"
+
+
+@receiver(post_delete, sender=Book)
+def delete_cover_image(sender, instance, **kwargs):
+    """Supprime la page de garde avec le livre, y compris en suppression groupee
+    depuis l'administration (qui n'appelle pas `Book.delete`)."""
+    if instance.cover_image:
+        Book._delete_file(instance.cover_image)

@@ -667,3 +667,240 @@ class ClassifyBooksCommandTests(TestCase):
         self.assertEqual(
             list(strong.categories.values_list("slug", flat=True)), ["arts-et-culture"]
         )
+
+
+def make_image_bytes(fmt="PNG", size=(60, 90), color=(200, 30, 30)):
+    """Vraie image (Pillow) : `ImageField` et les vignettes la decodent."""
+    from PIL import Image
+    import io
+
+    buffer = io.BytesIO()
+    Image.new("RGB", size, color).save(buffer, format=fmt)
+    return buffer.getvalue()
+
+
+class CoverImageTests(TestCase):
+    """Page de garde envoyee depuis l'administration (`Book.cover_image`)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.covers = self.root / "covers"
+        self.addCleanup(shutil.rmtree, self.root, True)
+        overrides = override_settings(
+            BOOKS_CONTENT_ROOT=self.root,
+            BOOKS_COVER_ROOT=self.covers,
+            BOOKS_THUMBNAIL_ROOT=self.root / ".thumbnails",
+        )
+        overrides.enable()
+        self.addCleanup(overrides.disable)
+
+        self.classe = Class.objects.create(name="5eme A")
+        self.student_user = User.objects.create_user(
+            username="eleve", email="eleve@test.cd", password="motdepasse123"
+        )
+        Student.objects.create(
+            user=self.student_user, school_class=self.classe, full_name="Eleve"
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.student_user)
+
+    def upload(self, name="garde.png", fmt="PNG", **kwargs):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        return SimpleUploadedFile(name, make_image_bytes(fmt, **kwargs))
+
+    def make(self, title, book_format="pdf", cover=None):
+        book = make_book(title, slug=title.lower().replace(" ", "-"), book_format=book_format)
+        book.allowed_classes.add(self.classe)
+        if cover is not None:
+            book.cover_image = cover
+            book.save()
+        return book
+
+    def cover(self, book, **params):
+        return self.client.get(
+            reverse("book-cover", kwargs={"book_id": book.id}), params
+        ).json()
+
+    # --- Validation ----------------------------------------------------------
+
+    def test_epub_requires_a_cover_image(self):
+        from django.core.exceptions import ValidationError
+
+        book = Book(title="Epub", slug="epub", publish_state="published", book_format="epub")
+        with self.assertRaises(ValidationError) as ctx:
+            book.full_clean()
+        self.assertIn("cover_image", ctx.exception.message_dict)
+
+    def test_pdf_cover_image_is_optional(self):
+        from django.core.exceptions import ValidationError
+
+        book = Book(title="Pdf", slug="pdf", publish_state="published", book_format="pdf")
+        try:
+            book.full_clean()
+        except ValidationError as exc:
+            self.assertNotIn("cover_image", exc.message_dict)
+
+    def test_rejects_non_image_and_oversized_files(self):
+        from django.core.exceptions import ValidationError
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        book = Book(title="Pdf", slug="pdf2", publish_state="published", book_format="pdf")
+        book.cover_image = SimpleUploadedFile("garde.gif", make_image_bytes("GIF"))
+        with self.assertRaises(ValidationError) as ctx:
+            book.full_clean()
+        self.assertIn("cover_image", ctx.exception.message_dict)
+
+        with self.settings():
+            from school import models as school_models
+
+            original = school_models.COVER_IMAGE_MAX_BYTES
+            school_models.COVER_IMAGE_MAX_BYTES = 10
+            self.addCleanup(setattr, school_models, "COVER_IMAGE_MAX_BYTES", original)
+            book.cover_image = self.upload()
+            with self.assertRaises(ValidationError) as ctx:
+                book.full_clean()
+            self.assertIn("5 Mo", str(ctx.exception))
+
+    # --- Service par /cover/ -------------------------------------------------
+
+    def test_epub_cover_image_is_served_despite_cover_page_zero(self):
+        book = self.make("Epub illustre", book_format="epub", cover=self.upload())
+        self.assertEqual(book.cover_page, 0)
+        self.assertEqual(book.cover_image.name, f"{book.id}.png")
+        self.assertTrue((self.covers / f"{book.id}.png").is_file())
+
+        body = self.cover(book)
+        self.assertTrue(body["available"])
+        self.assertEqual(body["mime"], "image/png")
+        self.assertEqual(base64.b64decode(body["content"]), make_image_bytes())
+
+    def test_cover_image_takes_precedence_over_page(self):
+        book = self.make("Pdf illustre", cover=self.upload("garde.jpg", "JPEG"))
+        directory = self.root / str(book.id)
+        directory.mkdir(parents=True)
+        (directory / "content_01.txt").write_text(PNG_B64, encoding="utf-8")
+
+        body = self.cover(book)
+        self.assertEqual(body["mime"], "image/jpeg")
+        self.assertNotEqual(body["content"], PNG_B64)
+
+    def test_pdf_without_cover_image_keeps_its_page(self):
+        book = self.make("Pdf simple")
+        directory = self.root / str(book.id)
+        directory.mkdir(parents=True)
+        (directory / "content_01.txt").write_text(JPEG_B64, encoding="utf-8")
+        self.assertEqual(self.cover(book)["content"], JPEG_B64)
+
+    def test_cover_image_thumbnail(self):
+        book = self.make("Vignette", book_format="epub", cover=self.upload(size=(800, 1200)))
+        body = self.cover(book, width=200)
+        self.assertTrue(body["available"])
+        self.assertEqual(body["mime"], "image/jpeg")
+        from PIL import Image
+        import io
+
+        with Image.open(io.BytesIO(base64.b64decode(body["content"]))) as image:
+            self.assertEqual(image.size, (200, 300))
+
+    def test_missing_cover_file_falls_back(self):
+        book = self.make("Fichier perdu", book_format="epub", cover=self.upload())
+        (self.covers / f"{book.id}.png").unlink()
+        body = self.cover(book)
+        self.assertFalse(body["available"])
+
+    def test_cover_image_path_stays_inside_cover_root(self):
+        book = self.make("Chemin altere")
+        secret = self.root / "secret.png"
+        secret.write_bytes(make_image_bytes())
+        Book.objects.filter(pk=book.pk).update(cover_image="../secret.png")
+        book.refresh_from_db()
+        self.assertIsNone(content.cover_image_path(book))
+
+    def test_forbidden_book_cover_is_still_404(self):
+        other = Class.objects.create(name="Autre classe")
+        book = make_book("Interdit", slug="interdit", book_format="epub")
+        book.allowed_classes.add(other)
+        book.cover_image = self.upload()
+        book.save()
+        response = self.client.get(reverse("book-cover", kwargs={"book_id": book.id}))
+        self.assertEqual(response.status_code, 404)
+
+    # --- Cycle de vie du fichier ---------------------------------------------
+
+    def test_replacing_keeps_the_name_and_removes_the_old_file(self):
+        book = self.make("Remplacement", cover=self.upload("a.png"))
+        book.cover_image = self.upload("b.jpg", "JPEG")
+        book.save()
+        self.assertEqual(book.cover_image.name, f"{book.id}.jpg")
+        self.assertEqual(sorted(p.name for p in self.covers.iterdir()), [f"{book.id}.jpg"])
+
+        book.cover_image = self.upload("c.jpg", "JPEG", color=(0, 0, 255))
+        book.save()
+        self.assertEqual(book.cover_image.name, f"{book.id}.jpg")
+
+    def test_clearing_and_deleting_remove_the_file(self):
+        book = self.make("Retrait", cover=self.upload())
+        book.cover_image = None
+        book.save()
+        self.assertEqual(list(self.covers.iterdir()), [])
+
+        book = self.make("Suppression", cover=self.upload())
+        Book.objects.filter(pk=book.pk).delete()
+        self.assertEqual(list(self.covers.iterdir()), [])
+
+    def test_new_cover_changes_updated_at(self):
+        """Les clients invalident leur cache de couvertures sur `updated_at`."""
+        book = self.make("Cache")
+        before = self.client.get(reverse("book-detail", kwargs={"id": book.id})).json()["updated_at"]
+        book.cover_image = self.upload()
+        book.save()
+        after = self.client.get(reverse("book-detail", kwargs={"id": book.id})).json()["updated_at"]
+        self.assertNotEqual(before, after)
+
+    # --- Administration ------------------------------------------------------
+
+    def admin_post(self, **fields):
+        admin_user = User.objects.create_superuser(
+            username=f"admin{uuid.uuid4().hex[:6]}", email=f"{uuid.uuid4().hex[:6]}@test.cd",
+            password="motdepasse123",
+        )
+        self.client.force_authenticate(user=None)
+        from django.test import Client
+
+        browser = Client()
+        browser.force_login(admin_user)
+        data = {
+            "title": "Nouveau livre",
+            "author": "",
+            "description": "",
+            "book_format": "epub",
+            "publish_state": "published",
+            "publication_date": "",
+            "cover_page": "0",
+        }
+        data.update(fields)
+        return browser.post(reverse("admin:school_book_add"), data)
+
+    def test_admin_refuses_an_epub_without_cover_image(self):
+        response = self.admin_post()
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "La page de garde est obligatoire pour un livre EPUB")
+        self.assertFalse(Book.objects.filter(title="Nouveau livre").exists())
+
+    def test_admin_accepts_an_epub_with_cover_image_and_shows_preview(self):
+        response = self.admin_post(cover_image=self.upload())
+        self.assertEqual(response.status_code, 302, getattr(response, "context", None) and response.context["adminform"].form.errors)
+        book = Book.objects.get(title="Nouveau livre")
+        self.assertTrue(content.cover_image_path(book))
+
+        from django.test import Client
+
+        browser = Client()
+        browser.force_login(User.objects.filter(is_superuser=True).first())
+        page = browser.get(reverse("admin:school_book_change", args=[book.id]))
+        self.assertContains(page, 'alt="Page de garde"')
+
+    def test_admin_accepts_a_pdf_without_cover_image(self):
+        response = self.admin_post(book_format="pdf", cover_page="1")
+        self.assertEqual(response.status_code, 302)
