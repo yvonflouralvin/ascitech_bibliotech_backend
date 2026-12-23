@@ -15,6 +15,20 @@
 - ALLOWED_HOSTS=bibliotech.cd,dev.bibliotech.cd
 - CSRF_TRUSTED_ORIGINS=bibliotech.cd,dev.bibliotech.cd
 - CORS_ALLOWED_ORIGINS=bibliotech.cd,dev.bibliotech.cd
+## Organisations
+
+Chaque établissement est une **organisation** (`organizations.Organization`) : livres,
+classes, domaines et comptes lui appartiennent, et rien n'est visible d'une organisation à
+l'autre. La migration `organizations/0001` crée « Ascitech » (code `ascitech`) et y rattache
+toutes les données existantes.
+
+Connexion `POST /api/apps/auth/` : `{"email", "password", "organization"?}`. Le code est
+facultatif ; il n'est exigé (`400 {"code": "organization_required"}`) que si le même email et
+le même mot de passe existent dans plusieurs organisations. Une organisation désactivée ne
+peut plus se connecter et ses jetons sont refusés.
+
+`manage.py classify_books --organization <code>` classe les livres d'une organisation.
+
 ## Administration
 
 L'administration courante se fait dans l'application Next.js `ascitech_bibliotech_admin`, qui
@@ -28,6 +42,7 @@ superutilisateur uniquement) :
 | `classes/`, `categories/` | référentiels |
 | `students/`, `students/import/` | élèves et leur compte ; import CSV (`dry_run`) |
 | `users/` | comptes ; seul un superutilisateur gère les administrateurs |
+| `organizations/` | organisations (superutilisateurs) : création avec domaines de départ et premier administrateur |
 | `activity/live/`, `activity/summary/`, `activity/overview/?days=` | statistiques de lecture (élèves seulement) |
 | `students/<id>/activity/`, `books/<id>/activity/` | temps passé par élève et par livre |
 
@@ -50,5 +65,8 @@ livre inaccessible à l'élève est refusé. Les jours et créneaux sont calcul�
 
 Conservation : 24 mois (politique de confidentialité). Planifier
 `python manage.py purge_activity` (par exemple chaque nuit).
+
+Un administrateur ne voit que son organisation. Un superutilisateur choisit l'organisation
+affichée avec l'en-tête `X-Organization: <id>` (la sienne par défaut).
 
 L'administration Django (`/admin/`) reste disponible **en secours, pour les superutilisateurs**.
