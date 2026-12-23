@@ -38,6 +38,7 @@ class ActivityTestCase(TestCase):
         self.amani = self.make_student('amani', self.class_a)
         self.bola = self.make_student('bola', self.class_a)
         self.staff = User.objects.create_user(username='staff', email='staff@ecole.cd', password='x', is_staff=True)
+        self.org = self.amani.user.organization
         self.client = APIClient()
         self.client.force_authenticate(self.amani.user)
         self.now = timezone.now()
@@ -153,7 +154,7 @@ class StatsTests(ActivityTestCase):
         ActivitySession.objects.create(user=self.staff, kind='app', started_at=self.now, ended_at=self.now,
                                        active_seconds=9999)
 
-        data = stats.overview(7)
+        data = stats.overview(self.org, 7)
         totals = data['totals']
         self.assertEqual(totals['reading_seconds'], 2400)
         self.assertEqual(totals['app_seconds'], 4800)
@@ -175,13 +176,13 @@ class StatsTests(ActivityTestCase):
         self.record(self.amani, 'app', minutes_ago=60, seconds=1800)
         self.record(self.amani, 'app', minutes_ago=55, seconds=600)
         self.record(self.bola, 'app', minutes_ago=40, seconds=600)
-        self.assertEqual(stats.overview(1)['totals']['peak_concurrent'], 2)
+        self.assertEqual(stats.overview(self.org, 1)['totals']['peak_concurrent'], 2)
 
     def test_back_to_back_sessions_are_not_simultaneous(self):
         first = self.record(self.amani, 'app', minutes_ago=60, seconds=600)
         ActivitySession.objects.create(user=self.bola.user, kind='app', started_at=first.ended_at,
                                        ended_at=first.ended_at + datetime.timedelta(minutes=5), active_seconds=300)
-        self.assertEqual(stats.overview(1)['totals']['peak_concurrent'], 1)
+        self.assertEqual(stats.overview(self.org, 1)['totals']['peak_concurrent'], 1)
 
     def test_live_lists_current_readers(self):
         ActivitySession.objects.create(user=self.amani.user, kind='reading', book=self.book, started_at=self.now,
@@ -189,7 +190,7 @@ class StatsTests(ActivityTestCase):
         ActivitySession.objects.create(user=self.bola.user, kind='app', started_at=self.now, ended_at=self.now,
                                        active_seconds=30, platform='web',
                                        last_heartbeat_at=self.now - datetime.timedelta(minutes=5))
-        data = stats.live()
+        data = stats.live(self.org)
         self.assertEqual(data['online'], 1)
         self.assertEqual(data['readers'][0]['book']['title'], 'Physique')
 
@@ -207,7 +208,7 @@ class StatsTests(ActivityTestCase):
     def test_deleted_book_keeps_reading_time(self):
         self.record(self.amani, book=self.book, seconds=500)
         self.book.delete()
-        self.assertEqual(stats.overview(7)['totals']['reading_seconds'], 500)
+        self.assertEqual(stats.overview(self.org, 7)['totals']['reading_seconds'], 500)
         self.assertEqual(stats.student_activity(self.amani)['books'][0]['title'], 'Livre supprimé')
 
     def test_late_evening_reading_counts_for_the_local_day(self):
@@ -217,7 +218,7 @@ class StatsTests(ActivityTestCase):
         evening = local_now.replace(hour=22, minute=30, second=0, microsecond=0) - datetime.timedelta(days=1)
         ActivitySession.objects.create(user=self.amani.user, kind='reading', book=self.book,
                                        started_at=evening, ended_at=evening, active_seconds=60)
-        data = stats.overview(7)
+        data = stats.overview(self.org, 7)
         day = next(d for d in data['daily'] if d['reading_seconds'])
         self.assertEqual(day['date'], evening.date())
         self.assertEqual(data['heatmap'][evening.isoweekday() - 1][22], 60)

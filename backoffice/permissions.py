@@ -16,3 +16,10 @@ class IsAdminAccount(BasePermission):
 
     def has_permission(self, request, view):
         return is_admin(request.user)
+
+
+class IsSuperuser(BasePermission):
+    message = "Réservé aux super-administrateurs."
+
+    def has_permission(self, request, view):
+        return is_admin(request.user) and request.user.is_superuser

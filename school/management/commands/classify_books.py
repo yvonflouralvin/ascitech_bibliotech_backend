@@ -16,6 +16,7 @@ import unicodedata
 
 from django.core.management.base import BaseCommand
 
+from organizations.models import Organization
 from school.models import Book, Category
 
 # Poids des champs : un mot-cle dans le titre est un signal bien plus sur que
@@ -216,24 +217,36 @@ class Command(BaseCommand):
             action="store_true",
             help="Traite aussi les livres deja classes (leurs categories sont remplacees).",
         )
+        parser.add_argument(
+            "--organization",
+            default="ascitech",
+            help="Code de l'organisation dont les livres sont classes (defaut : ascitech).",
+        )
 
     def handle(self, *args, **options):
         apply_changes = options["apply"]
         force = options["force"]
 
-        categories = {c.slug: c for c in Category.objects.all()}
+        organization = Organization.objects.filter(slug=options["organization"]).first()
+        if organization is None:
+            self.stderr.write(self.style.ERROR(f"Organisation inconnue : {options['organization']}."))
+            return
+
+        categories = {c.slug: c for c in Category.objects.filter(organization=organization)}
         missing = set(KEYWORDS) - set(categories)
         if missing:
             self.stderr.write(
                 self.style.ERROR(
                     "Categories absentes de la base : "
                     + ", ".join(sorted(missing))
-                    + ". Appliquer les migrations avant de relancer."
+                    + ". Recreer ces domaines dans l'organisation avant de relancer."
                 )
             )
             return
 
-        books = list(Book.objects.prefetch_related("categories").order_by("title"))
+        books = list(
+            Book.objects.filter(organization=organization).prefetch_related("categories").order_by("title")
+        )
 
         collections = detect_collections(book.title for book in books)
         if collections:

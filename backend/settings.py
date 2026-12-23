@@ -107,6 +107,11 @@ if DEBUG:
 
 AUTH_USER_MODEL = 'users.User'
 
+# L'email n'est unique que par organisation : connexion via un backend dedie
+# (code d'organisation facultatif, voir users/auth.py).
+AUTHENTICATION_BACKENDS = ['users.auth.OrganizationEmailBackend']
+SILENCED_SYSTEM_CHECKS = ['auth.W004']
+
 # Application definition
 
 INSTALLED_APPS = [
@@ -123,6 +128,7 @@ INSTALLED_APPS = [
     'rest_framework_simplejwt.token_blacklist',
     'django_filters',
     'corsheaders',
+    'organizations',
     'users',
     'school',
     'backoffice',
@@ -300,7 +306,7 @@ SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 # Django REST Framework config
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'users.auth.OrganizationJWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
@@ -338,4 +344,5 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "AUTH_HEADER_TYPES": ("Bearer",),
+    "TOKEN_OBTAIN_SERIALIZER": "users.auth.OrganizationTokenObtainSerializer",
 }

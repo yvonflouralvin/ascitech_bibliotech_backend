@@ -7,11 +7,12 @@ import os
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.utils.text import slugify
 from django.core.validators import FileExtensionValidator
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
-from rest_framework.validators import UniqueValidator
 
+from organizations.models import DEFAULT_CATEGORIES, Organization
 from school.models import (
     COVER_IMAGE_EXTENSIONS,
     Book,
@@ -34,6 +35,24 @@ def validate_password_length(value):
         raise serializers.ValidationError(
             f"Le mot de passe doit contenir au moins {MIN_PASSWORD_LENGTH} caractères."
         )
+    return value
+
+
+def current_organization(serializer):
+    """Organisation de la requete (posee par `AdminViewMixin`)."""
+    organization = serializer.context.get('organization')
+    if organization is None and serializer.instance is not None:
+        organization = getattr(serializer.instance, 'organization', None)
+    return organization
+
+
+def check_unique_in_organization(serializer, queryset, field, value, message):
+    """Unicite insensible a la casse, limitee a l'organisation courante."""
+    taken = queryset.filter(organization=current_organization(serializer), **{f'{field}__iexact': value})
+    if serializer.instance is not None:
+        taken = taken.exclude(pk=serializer.instance.pk)
+    if taken.exists():
+        raise serializers.ValidationError(message)
     return value
 
 
@@ -106,6 +125,11 @@ class BookSerializer(serializers.ModelSerializer):
 
     def get_fields(self):
         fields = super().get_fields()
+        # Seules les classes et domaines de l'organisation sont acceptes : un
+        # identifiant d'un autre etablissement est refuse comme inexistant.
+        organization = current_organization(self)
+        fields['allowed_classes'].child_relation.queryset = Class.objects.filter(organization=organization)
+        fields['categories'].child_relation.queryset = Category.objects.filter(organization=organization)
         # La valeur historique `numeric` (68 livres sur 72) n'est pas dans les
         # choix du modele : elle doit rester lisible et reenregistrable.
         fields['book_format'] = serializers.ChoiceField(
@@ -239,9 +263,12 @@ class ClassSerializer(serializers.ModelSerializer):
     class Meta:
         model = Class
         fields = ['id', 'name', 'description', 'student_count', 'book_count']
-        extra_kwargs = {
-            'name': {'validators': [UniqueValidator(Class.objects.all(), "Une classe porte déjà ce nom.", lookup='iexact')]},
-        }
+        # L'unicite du modele (organisation, nom) est verifiee a la main,
+        # insensible a la casse, avec un message clair.
+        validators = []
+
+    def validate_name(self, value):
+        return check_unique_in_organization(self, Class.objects, 'name', value, "Une classe porte déjà ce nom.")
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -251,9 +278,10 @@ class CategorySerializer(serializers.ModelSerializer):
         model = Category
         fields = ['id', 'name', 'slug', 'description', 'order', 'book_count']
         read_only_fields = ['slug']
-        extra_kwargs = {
-            'name': {'validators': [UniqueValidator(Category.objects.all(), "Un domaine porte déjà ce nom.", lookup='iexact')]},
-        }
+        validators = []
+
+    def validate_name(self, value):
+        return check_unique_in_organization(self, Category.objects, 'name', value, "Un domaine porte déjà ce nom.")
 
 
 # --- Eleves ------------------------------------------------------------------
@@ -296,8 +324,19 @@ class StudentSerializer(serializers.ModelSerializer):
     def _current_user(self):
         return self.instance.user if self.instance is not None else None
 
+    def get_fields(self):
+        fields = super().get_fields()
+        fields['school_class'].queryset = Class.objects.filter(organization=self._organization())
+        return fields
+
+    def _organization(self):
+        organization = self.context.get('organization')
+        if organization is None and self.instance is not None:
+            organization = self.instance.user.organization
+        return organization
+
     def _check_unique(self, field, value, message):
-        taken = User.objects.filter(**{f'{field}__iexact': value})
+        taken = User.objects.filter(organization=self._organization(), **{f'{field}__iexact': value})
         current = self._current_user()
         if current is not None:
             taken = taken.exclude(pk=current.pk)
@@ -320,6 +359,7 @@ class StudentSerializer(serializers.ModelSerializer):
         password = validated_data.pop('password')
         # create_user hache le mot de passe.
         user = User.objects.create_user(
+            organization=self._organization(),
             username=user_data['username'],
             email=user_data['email'],
             password=password,
@@ -373,21 +413,19 @@ class UserSerializer(serializers.ModelSerializer):
     def get_is_student(self, obj):
         return hasattr(obj, 'student_profile')
 
+    def get_validators(self):
+        # Unicite (organisation, email/nom) verifiee ci-dessous, sans casse.
+        return []
+
     def validate_email(self, value):
-        taken = User.objects.filter(email__iexact=value)
-        if self.instance is not None:
-            taken = taken.exclude(pk=self.instance.pk)
-        if taken.exists():
-            raise serializers.ValidationError("Cet email est déjà utilisé par un autre compte.")
-        return value
+        return check_unique_in_organization(
+            self, User.objects, 'email', value, "Cet email est déjà utilisé par un autre compte."
+        )
 
     def validate_username(self, value):
-        taken = User.objects.filter(username__iexact=value)
-        if self.instance is not None:
-            taken = taken.exclude(pk=self.instance.pk)
-        if taken.exists():
-            raise serializers.ValidationError("Ce nom d'utilisateur est déjà pris.")
-        return value
+        return check_unique_in_organization(
+            self, User.objects, 'username', value, "Ce nom d'utilisateur est déjà pris."
+        )
 
     def validate(self, attrs):
         actor = self.context['request'].user
@@ -418,7 +456,9 @@ class UserSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         password = validated_data.pop('password')
-        return User.objects.create_user(password=password, **validated_data)
+        return User.objects.create_user(
+            password=password, organization=current_organization(self), **validated_data
+        )
 
     def update(self, instance, validated_data):
         password = validated_data.pop('password', '')
@@ -429,8 +469,102 @@ class UserSerializer(serializers.ModelSerializer):
         return user
 
 
+class OrganizationRefSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Organization
+        fields = ['id', 'name', 'slug']
+        read_only_fields = fields
+
+
 class MeSerializer(serializers.ModelSerializer):
+    organization = OrganizationRefSerializer(read_only=True)
+
     class Meta:
         model = User
-        fields = ['id', 'email', 'username', 'full_name', 'is_staff', 'is_superuser']
+        fields = ['id', 'email', 'username', 'full_name', 'is_staff', 'is_superuser', 'organization']
         read_only_fields = fields
+
+
+# --- Organisations -----------------------------------------------------------
+
+
+class OrganizationSerializer(serializers.ModelSerializer):
+    """Organisation, avec a la creation ses domaines et son premier administrateur.
+
+    `seed_categories` copie les neuf domaines de depart. `admin_*` cree, si
+    fourni, un compte administrateur de l'organisation (non super-admin).
+    """
+
+    slug = serializers.SlugField(max_length=60, required=False, allow_blank=True)
+    user_count = serializers.IntegerField(read_only=True)
+    student_count = serializers.IntegerField(read_only=True)
+    book_count = serializers.IntegerField(read_only=True)
+    class_count = serializers.IntegerField(read_only=True)
+
+    seed_categories = serializers.BooleanField(write_only=True, required=False, default=True)
+    admin_full_name = serializers.CharField(write_only=True, required=False, allow_blank=True, max_length=255)
+    admin_email = serializers.EmailField(write_only=True, required=False, allow_blank=True)
+    admin_password = serializers.CharField(
+        write_only=True, required=False, allow_blank=True, trim_whitespace=False,
+        validators=[validate_password_length],
+    )
+
+    class Meta:
+        model = Organization
+        fields = [
+            'id', 'name', 'slug', 'is_active', 'created_at',
+            'user_count', 'student_count', 'book_count', 'class_count',
+            'seed_categories', 'admin_full_name', 'admin_email', 'admin_password',
+        ]
+        read_only_fields = ['created_at']
+        validators = []
+
+    def _unique(self, field, value, message):
+        taken = Organization.objects.filter(**{f'{field}__iexact': value})
+        if self.instance is not None:
+            taken = taken.exclude(pk=self.instance.pk)
+        if taken.exists():
+            raise serializers.ValidationError({field: message})
+
+    def validate(self, attrs):
+        name = attrs.get('name', getattr(self.instance, 'name', ''))
+        if 'name' in attrs:
+            self._unique('name', attrs['name'], "Une organisation porte déjà ce nom.")
+        if 'slug' in attrs or self.instance is None:
+            slug = slugify(attrs.get('slug') or name)[:60]
+            if not slug:
+                raise serializers.ValidationError({'slug': "Indiquez un code (lettres, chiffres, tirets)."})
+            self._unique('slug', slug, "Ce code est déjà utilisé par une autre organisation.")
+            attrs['slug'] = slug
+        if self.instance is None and (attrs.get('admin_email') or attrs.get('admin_password')):
+            if not attrs.get('admin_email') or not attrs.get('admin_password'):
+                raise serializers.ValidationError({
+                    'admin_email': "L'email et le mot de passe de l'administrateur vont ensemble.",
+                })
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        seed = validated_data.pop('seed_categories', True)
+        admin_name = validated_data.pop('admin_full_name', '')
+        admin_email = validated_data.pop('admin_email', '')
+        admin_password = validated_data.pop('admin_password', '')
+        organization = Organization.objects.create(**validated_data)
+        if seed:
+            for order, name in DEFAULT_CATEGORIES:
+                Category.objects.create(organization=organization, name=name, order=order)
+        if admin_email:
+            User.objects.create_user(
+                organization=organization,
+                email=admin_email,
+                username=admin_email.split('@')[0][:150] or 'admin',
+                full_name=admin_name or None,
+                password=admin_password,
+                is_staff=True,
+            )
+        return organization
+
+    def update(self, instance, validated_data):
+        for key in ('seed_categories', 'admin_full_name', 'admin_email', 'admin_password'):
+            validated_data.pop(key, None)
+        return super().update(instance, validated_data)

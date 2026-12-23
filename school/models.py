@@ -11,6 +11,8 @@ import uuid
 import os
 from django.utils.text import slugify
 
+from organizations.models import OrganizationOwned, default_organization
+
 User = get_user_model()
 
 def book_file_upload_path(instance, filename):
@@ -61,9 +63,18 @@ def validate_cover_size(image):
         )
 
 
-class Class(models.Model):
-    name = models.CharField(max_length=100, unique=True)
+class Class(OrganizationOwned, models.Model):
+    organization = models.ForeignKey(
+        'organizations.Organization', on_delete=models.PROTECT, related_name='classes',
+        verbose_name="Organisation",
+    )
+    name = models.CharField(max_length=100)
     description = models.TextField(blank=True, null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['organization', 'name'], name='class_name_per_organization'),
+        ]
 
     def __str__(self):
         return self.name
@@ -77,7 +88,7 @@ class Student(models.Model):
         return f"{self.full_name} ({self.user.email})"
 
 
-class Category(models.Model):
+class Category(OrganizationOwned, models.Model):
     """Domaine thematique d'un livre.
 
     La liste est administrable : les neuf categories initiales sont creees par
@@ -87,8 +98,12 @@ class Category(models.Model):
     fin de liste).
     """
 
-    name = models.CharField(max_length=120, unique=True, verbose_name="Nom")
-    slug = models.SlugField(max_length=140, unique=True, blank=True)
+    organization = models.ForeignKey(
+        'organizations.Organization', on_delete=models.PROTECT, related_name='categories',
+        verbose_name="Organisation",
+    )
+    name = models.CharField(max_length=120, verbose_name="Nom")
+    slug = models.SlugField(max_length=140, blank=True)
     description = models.TextField(blank=True, null=True)
     order = models.PositiveSmallIntegerField(
         default=100,
@@ -100,6 +115,10 @@ class Category(models.Model):
         verbose_name = 'Categorie'
         verbose_name_plural = 'Categories'
         ordering = ['order', 'name']
+        constraints = [
+            models.UniqueConstraint(fields=['organization', 'name'], name='category_name_per_organization'),
+            models.UniqueConstraint(fields=['organization', 'slug'], name='category_slug_per_organization'),
+        ]
 
     def __str__(self):
         return self.name
@@ -112,7 +131,10 @@ class Category(models.Model):
             base_slug = slugify(self.name)
             slug = base_slug
             counter = 1
-            while Category.objects.filter(slug=slug).exclude(pk=self.pk).exists():
+            if self.organization_id is None:
+                self.organization_id = default_organization()
+            siblings = Category.objects.filter(organization_id=self.organization_id)
+            while siblings.filter(slug=slug).exclude(pk=self.pk).exists():
                 slug = f"{base_slug}-{counter}"
                 counter += 1
             self.slug = slug
@@ -120,7 +142,7 @@ class Category(models.Model):
         super().save(*args, **kwargs)
 
 
-class Book(models.Model):
+class Book(OrganizationOwned, models.Model):
     PUBLISH_STATE_CHOICES = [
         ('draft', 'Draft'),
         ('published', 'Published'),
@@ -150,6 +172,10 @@ class Book(models.Model):
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        'organizations.Organization', on_delete=models.PROTECT, related_name='books',
+        verbose_name="Organisation",
+    )
     title = models.CharField(max_length=500, null=False, blank=False)
     author = models.CharField(max_length=500, blank=True, null=True)
     description = models.TextField(blank=True, null=True)

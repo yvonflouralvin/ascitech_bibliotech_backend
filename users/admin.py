@@ -7,12 +7,12 @@ User = get_user_model()
 # Register your models here.
 class CustomUserAdmin(BaseUserAdmin):
     model = User
-    list_display = ('email', 'full_name', 'is_active', 'is_staff', 'is_superuser')
-    list_filter = ('is_staff', 'is_superuser', 'is_active')
+    list_display = ('email', 'organization', 'full_name', 'is_active', 'is_staff', 'is_superuser')
+    list_filter = ('organization', 'is_staff', 'is_superuser', 'is_active')
     search_fields = ('email', 'full_name')
     ordering = ('email',)
     fieldsets = (
-        (None, {'fields': ('email', 'password')}),
+        (None, {'fields': ('organization', 'email', 'password')}),
         ('Informations personnelles', {'fields': ('full_name', 'username')}),
         ('Permissions', {'fields': ('is_active', 'is_staff', 'is_superuser', 'groups', 'user_permissions')}),
         ('Dates importantes', {'fields': ('last_login', 'date_joined')}),
@@ -20,7 +20,7 @@ class CustomUserAdmin(BaseUserAdmin):
     add_fieldsets = (
         (None, {
             'classes': ('wide',),
-            'fields': ('email', 'username', 'full_name', 'password1', 'password2', 'is_active', 'is_staff', 'is_superuser'),
+            'fields': ('organization', 'email', 'username', 'full_name', 'password1', 'password2', 'is_active', 'is_staff', 'is_superuser'),
         }),
     )
 

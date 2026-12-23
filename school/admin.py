@@ -4,14 +4,28 @@ from django.contrib.auth import get_user_model
 from django.utils.html import format_html
 
 from . import content
+from organizations.models import Organization, default_organization
+
 from .models import Book, BookPage, Category, Class, Student
 
 User = get_user_model()
 
 
+class OrganizationFieldMixin:
+    """Champ organisation facultatif : laisse vide, l'objet rejoint
+    l'organisation par defaut (Ascitech)."""
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == 'organization':
+            kwargs['required'] = False
+            kwargs['help_text'] = "Laisser vide pour l'organisation par défaut (Ascitech)."
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+
 @admin.register(Class)
-class ClassAdmin(admin.ModelAdmin):
-    list_display = ('name', 'description', 'student_count')
+class ClassAdmin(OrganizationFieldMixin, admin.ModelAdmin):
+    list_display = ('name', 'organization', 'description', 'student_count')
+    list_filter = ('organization',)
     search_fields = ('name',)
 
     @admin.display(description="Eleves")
@@ -20,12 +34,13 @@ class ClassAdmin(admin.ModelAdmin):
 
 
 @admin.register(Category)
-class CategoryAdmin(admin.ModelAdmin):
-    list_display = ('name', 'order', 'book_count')
+class CategoryAdmin(OrganizationFieldMixin, admin.ModelAdmin):
+    list_display = ('name', 'organization', 'order', 'book_count')
+    list_filter = ('organization',)
     list_editable = ('order',)
     search_fields = ('name',)
     readonly_fields = ('slug',)
-    fields = ('name', 'description', 'order', 'slug')
+    fields = ('organization', 'name', 'description', 'order', 'slug')
 
     @admin.display(description="Livres classes")
     def book_count(self, obj):
@@ -49,10 +64,11 @@ class CoverImageInput(forms.ClearableFileInput):
 
 
 @admin.register(Book)
-class BookAdmin(admin.ModelAdmin):
+class BookAdmin(OrganizationFieldMixin, admin.ModelAdmin):
      # ✅ Colonnes affichées dans la liste
     list_display = (
         'title',
+        'organization',
         'status_colored',
         'display_categories',
         'cover_source',
@@ -60,7 +76,7 @@ class BookAdmin(admin.ModelAdmin):
     )
     # `categories__isnull` permet de retrouver d'un clic les livres pas encore
     # classes, le cas le plus utile pendant la reprise du fonds existant.
-    list_filter = ('book_format', 'status', 'categories', ('categories', admin.EmptyFieldListFilter))
+    list_filter = ('organization', 'book_format', 'status', 'categories', ('categories', admin.EmptyFieldListFilter))
     search_fields = ('title', 'description')
     actions = ('action_clear_categories',)
 
@@ -79,7 +95,7 @@ class BookAdmin(admin.ModelAdmin):
 
     fieldsets = (
         ('Informations générales', {
-            'fields': ('title', 'author', 'description', 'book_format', 'book_file')
+            'fields': ('organization', 'title', 'author', 'description', 'book_format', 'book_file')
         }),
         ('Publication', {
             'fields': ('publish_state', 'publication_date')
@@ -207,6 +223,12 @@ class StudentAdminForm(forms.ModelForm):
         help_text="Laisser vide pour conserver le mot de passe actuel.",
     )
 
+    organization = forms.ModelChoiceField(
+        label='Organisation',
+        queryset=Organization.objects.all(),
+        help_text="L'email et le nom d'utilisateur sont uniques dans l'organisation.",
+    )
+
     class Meta:
         model = Student
         fields = ['full_name', 'school_class']
@@ -215,9 +237,11 @@ class StudentAdminForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         user = getattr(self.instance, 'user', None)
         if user is not None and user.pk:
+            self.fields['organization'].initial = user.organization_id
             self.fields['username'].initial = user.username
             self.fields['email'].initial = user.email
         else:
+            self.fields['organization'].initial = default_organization()
             # Creation : le mot de passe devient obligatoire.
             self.fields['password'].required = True
             self.fields['password'].help_text = "Mot de passe initial du compte eleve."
@@ -226,25 +250,28 @@ class StudentAdminForm(forms.ModelForm):
         user = getattr(self.instance, 'user', None)
         return user if user is not None and user.pk else None
 
-    def clean_email(self):
-        email = self.cleaned_data['email']
-        taken = User.objects.filter(email__iexact=email)
+    def clean(self):
+        cleaned = super().clean()
+        organization = cleaned.get('organization')
+        if organization is None:
+            return cleaned
         current = self._existing_user()
-        if current is not None:
-            taken = taken.exclude(pk=current.pk)
-        if taken.exists():
-            raise forms.ValidationError("Cet email est deja utilise par un autre compte.")
-        return email
-
-    def clean_username(self):
-        username = self.cleaned_data['username']
-        taken = User.objects.filter(username__iexact=username)
-        current = self._existing_user()
-        if current is not None:
-            taken = taken.exclude(pk=current.pk)
-        if taken.exists():
-            raise forms.ValidationError("Ce nom d'utilisateur est deja pris.")
-        return username
+        for field, message in (
+            ('email', "Cet email est deja utilise par un autre compte de l'organisation."),
+            ('username', "Ce nom d'utilisateur est deja pris dans l'organisation."),
+        ):
+            value = cleaned.get(field)
+            if not value:
+                continue
+            taken = User.objects.filter(organization=organization, **{f'{field}__iexact': value})
+            if current is not None:
+                taken = taken.exclude(pk=current.pk)
+            if taken.exists():
+                self.add_error(field, message)
+        school_class = cleaned.get('school_class')
+        if school_class is not None and school_class.organization_id != organization.pk:
+            self.add_error('school_class', "Cette classe appartient a une autre organisation.")
+        return cleaned
 
     def save(self, commit=True):
         username = self.cleaned_data['username']
@@ -257,12 +284,14 @@ class StudentAdminForm(forms.ModelForm):
             # create_user hache le mot de passe ; ne jamais passer par
             # User.objects.create() qui l'enregistrerait en clair.
             user = User.objects.create_user(
+                organization=self.cleaned_data['organization'],
                 username=username,
                 email=email,
                 password=password,
                 full_name=full_name,
             )
         else:
+            user.organization = self.cleaned_data['organization']
             user.username = username
             user.email = email
             user.full_name = full_name
@@ -282,5 +311,5 @@ class StudentAdminForm(forms.ModelForm):
 class StudentAdmin(admin.ModelAdmin):
     form = StudentAdminForm
     list_display = ('full_name', 'user', 'school_class')
-    list_filter = ('school_class',)
+    list_filter = ('user__organization', 'school_class')
     search_fields = ('full_name', 'user__email', 'user__username')

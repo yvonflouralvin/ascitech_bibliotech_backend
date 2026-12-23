@@ -18,7 +18,7 @@ from .serializers import BookPageSerializer, BookSerializer
 def accessible_books(user):
     """Livres qu'un utilisateur a le droit de consulter.
 
-    - staff / superuser : tout le catalogue ;
+    - staff / superuser : tout le catalogue de son organisation ;
     - eleve : uniquement les livres dont `allowed_classes` contient sa classe ;
     - tout autre cas (compte sans profil eleve, eleve sans classe) : rien.
 
@@ -29,7 +29,8 @@ def accessible_books(user):
     if not user or not user.is_authenticated:
         return Book.objects.none()
 
-    processed = Book.objects.filter(status=Book.STATUS_DONE)
+    # Jamais de livre d'une autre organisation, quel que soit le role.
+    processed = Book.objects.filter(status=Book.STATUS_DONE, organization_id=user.organization_id)
 
     if user.is_staff or user.is_superuser:
         return processed

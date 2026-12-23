@@ -40,8 +40,8 @@ def period_bounds(days):
     return start, now, [first_day + datetime.timedelta(days=i) for i in range(days)]
 
 
-def student_sessions():
-    return ActivitySession.objects.filter(user__student_profile__isnull=False)
+def student_sessions(organization):
+    return ActivitySession.objects.filter(user__student_profile__isnull=False, user__organization=organization)
 
 
 def _students_by_user(user_ids):
@@ -97,7 +97,7 @@ def _heatmap(sessions):
     return grid
 
 
-def concurrency(start, end, days):
+def concurrency(organization, start, end, days):
     """Pic d'eleves connectes simultanement, par jour et sur la periode.
 
     Balayage des debuts et fins de sessions `app` : chaque eleve ne compte
@@ -105,7 +105,7 @@ def concurrency(start, end, days):
     """
     zone = stats_zone()
     sessions = (
-        student_sessions()
+        student_sessions(organization)
         .filter(kind=ActivitySession.KIND_APP, started_at__lt=end, ended_at__gte=start)
         .values_list('user_id', 'started_at', 'ended_at')
     )
@@ -137,10 +137,10 @@ def concurrency(start, end, days):
     return per_day, peak
 
 
-def live():
+def live(organization):
     """Eleves actuellement connectes et livres en cours de lecture."""
     since = timezone.now() - ONLINE_WINDOW
-    current = student_sessions().filter(last_heartbeat_at__gte=since)
+    current = student_sessions(organization).filter(last_heartbeat_at__gte=since)
 
     online_users = set(current.filter(kind=ActivitySession.KIND_APP).values_list('user_id', flat=True))
     reading = list(
@@ -211,9 +211,9 @@ def _top_books(reading, limit=10, order='-seconds'):
     ]
 
 
-def overview(days=30):
+def overview(organization, days=30):
     start, end, day_list = period_bounds(days)
-    sessions = student_sessions().filter(started_at__gte=start, started_at__lte=end)
+    sessions = student_sessions(organization).filter(started_at__gte=start, started_at__lte=end)
     reading = sessions.filter(kind=ActivitySession.KIND_READING)
     app = sessions.filter(kind=ActivitySession.KIND_APP)
 
@@ -221,11 +221,11 @@ def overview(days=30):
                                        readers=Count('user', distinct=True), books=Count('book', distinct=True))
     totals_app = app.aggregate(seconds=Sum('active_seconds'), sessions=Count('id'),
                                students=Count('user', distinct=True))
-    total_students = Student.objects.count()
+    total_students = Student.objects.filter(user__organization=organization).count()
     active_students = totals_app['students'] or 0
 
     daily = _daily(sessions, day_list)
-    per_day_peak, peak = concurrency(start, end, day_list)
+    per_day_peak, peak = concurrency(organization, start, end, day_list)
     for entry in daily:
         entry['peak_concurrent'] = per_day_peak.get(entry['date'], 0)
 
@@ -269,7 +269,7 @@ def overview(days=30):
             'active_students': class_active.get(item.id, 0),
             'reading_seconds': class_reading.get(item.id, 0) or 0,
         }
-        for item in Class.objects.annotate(n_students=Count('students')).order_by('name')
+        for item in Class.objects.filter(organization=organization).annotate(n_students=Count('students')).order_by('name')
     ]
 
     by_platform = [
@@ -282,7 +282,7 @@ def overview(days=30):
     # Livres visibles par au moins une classe et que personne n'a ouverts.
     read_ids = reading.filter(book__isnull=False).values('book_id')
     unread = (
-        Book.objects.filter(status=Book.STATUS_DONE, allowed_classes__isnull=False)
+        Book.objects.filter(organization=organization, status=Book.STATUS_DONE, allowed_classes__isnull=False)
         .exclude(id__in=read_ids)
         .distinct()
     )
@@ -391,7 +391,7 @@ def student_activity(student, days=30):
 
 def book_activity(book, days=30):
     start, end, day_list = period_bounds(days)
-    reading = student_sessions().filter(
+    reading = student_sessions(book.organization_id).filter(
         kind=ActivitySession.KIND_READING, book=book, started_at__gte=start, started_at__lte=end
     )
     rows = list(
@@ -433,16 +433,18 @@ def book_activity(book, days=30):
     }
 
 
-def dashboard_summary():
+def dashboard_summary(organization):
     """Chiffres d'usage du tableau de bord : en direct, aujourd'hui, 7 jours."""
-    today = overview_light(1)
-    week = overview_light(7)
-    return {'live': live(), 'today': today, 'week': week}
+    return {
+        'live': live(organization),
+        'today': overview_light(organization, 1),
+        'week': overview_light(organization, 7),
+    }
 
 
-def overview_light(days):
+def overview_light(organization, days):
     start, end, _ = period_bounds(days)
-    sessions = student_sessions().filter(started_at__gte=start, started_at__lte=end)
+    sessions = student_sessions(organization).filter(started_at__gte=start, started_at__lte=end)
     reading = sessions.filter(kind=ActivitySession.KIND_READING).aggregate(
         seconds=Sum('active_seconds'), readers=Count('user', distinct=True))
     app = sessions.filter(kind=ActivitySession.KIND_APP).aggregate(

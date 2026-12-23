@@ -11,29 +11,32 @@ import shutil
 import uuid
 
 from django.contrib.auth import get_user_model
-from django.db.models import Count, Q
+from django.db import transaction
+from django.db.models import Count, ProtectedError, Q
 from django.http import HttpResponse
 from django.utils import translation
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from activity import stats as activity_stats
+from organizations.models import Organization
 from school import content
 from school.models import Book, Category, Class, Student
 
 from . import student_import
-from .permissions import IsAdminAccount
+from .permissions import IsAdminAccount, IsSuperuser
 from .serializers import (
     BookListSerializer,
     BookSerializer,
     CategorySerializer,
     ClassSerializer,
     MeSerializer,
+    OrganizationSerializer,
     StudentSerializer,
     UserSerializer,
 )
@@ -47,8 +50,30 @@ class AdminPagination(PageNumberPagination):
     max_page_size = 200
 
 
+ORGANIZATION_HEADER = 'X-Organization'
+
+
+def resolve_organization(request):
+    """Organisation sur laquelle porte la requete.
+
+    Un administrateur ne voit que la sienne. Un super-administrateur choisit
+    avec l'en-tete `X-Organization` (identifiant), sa propre organisation
+    par defaut.
+    """
+    user = request.user
+    requested = request.headers.get(ORGANIZATION_HEADER, '').strip()
+    if not user.is_superuser or not requested:
+        return user.organization
+    organization = Organization.objects.filter(pk=requested).first() if requested.isdigit() else None
+    if organization is None:
+        raise NotFound("Organisation introuvable.")
+    return organization
+
+
 class AdminViewMixin:
-    """Permission commune, et messages d'erreur en francais.
+    """Permission commune, organisation courante et messages en francais.
+
+    Toutes les requetes de l'administration sont limitees a `self.organization`.
 
     Le projet est en `en-us` : changer `LANGUAGE_CODE` modifierait aussi les
     messages de l'API des eleves. La langue n'est donc activee que le temps
@@ -60,6 +85,13 @@ class AdminViewMixin:
     def initial(self, request, *args, **kwargs):
         translation.activate('fr')
         super().initial(request, *args, **kwargs)
+        # Apres l'authentification et le controle des droits.
+        self.organization = resolve_organization(request)
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context['organization'] = getattr(self, 'organization', None)
+        return context
 
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)
@@ -81,7 +113,11 @@ class MeView(AdminViewMixin, APIView):
     """GET /admin/me/ — compte connecte. 403 si ce n'est pas un administrateur."""
 
     def get(self, request):
-        return Response(MeSerializer(request.user).data)
+        organization = self.organization
+        return Response({
+            **MeSerializer(request.user).data,
+            'current_organization': {'id': organization.id, 'name': organization.name, 'slug': organization.slug},
+        })
 
 
 # --- Tableau de bord ---------------------------------------------------------
@@ -98,37 +134,42 @@ class ActivityLiveView(AdminViewMixin, APIView):
     """GET /admin/activity/live/ — eleves connectes et lectures en cours."""
 
     def get(self, request):
-        return Response(activity_stats.live())
+        return Response(activity_stats.live(self.organization))
 
 
 class ActivitySummaryView(AdminViewMixin, APIView):
     """GET /admin/activity/summary/ — en direct, aujourd'hui, 7 jours."""
 
     def get(self, request):
-        return Response(activity_stats.dashboard_summary())
+        return Response(activity_stats.dashboard_summary(self.organization))
 
 
 class ActivityOverviewView(AdminViewMixin, APIView):
     """GET /admin/activity/overview/?days=30 — statistiques detaillees."""
 
     def get(self, request):
-        return Response(activity_stats.overview(_days(request)))
+        return Response(activity_stats.overview(self.organization, _days(request)))
 
 
 class StatsView(AdminViewMixin, APIView):
     def get(self, request):
-        books = Book.objects.all()
+        organization = self.organization
+        books = Book.objects.filter(organization=organization)
         by_status = {row['status']: row['n'] for row in books.values('status').annotate(n=Count('id'))}
 
         errors = books.filter(status=Book.STATUS_ERROR).order_by('-updated_at')[:10]
         recent = books.order_by('-created_at')[:6]
 
-        classes = Class.objects.annotate(
+        classes = Class.objects.filter(organization=organization).annotate(
             student_count=Count('students', distinct=True),
             book_count=Count('accessible_books', distinct=True),
         ).order_by('name')
 
-        categories = Category.objects.annotate(book_count=Count('books')).order_by('order', 'name')
+        categories = (
+            Category.objects.filter(organization=organization)
+            .annotate(book_count=Count('books')).order_by('order', 'name')
+        )
+        students = Student.objects.filter(user__organization=organization)
 
         return Response({
             'books': {
@@ -139,10 +180,10 @@ class StatsView(AdminViewMixin, APIView):
                 'without_classes': books.filter(allowed_classes__isnull=True).count(),
             },
             'students': {
-                'total': Student.objects.count(),
-                'without_class': Student.objects.filter(school_class__isnull=True).count(),
+                'total': students.count(),
+                'without_class': students.filter(school_class__isnull=True).count(),
             },
-            'admins': User.objects.filter(Q(is_staff=True) | Q(is_superuser=True)).count(),
+            'admins': User.objects.filter(organization=organization).filter(Q(is_staff=True) | Q(is_superuser=True)).count(),
             'errors': [
                 {'id': b.id, 'title': b.title, 'updated_at': b.updated_at} for b in errors
             ],
@@ -204,7 +245,7 @@ class BookViewSet(AdminViewMixin, viewsets.ModelViewSet):
         return BookListSerializer if self.action == 'list' else BookSerializer
 
     def get_queryset(self):
-        books = Book.objects.prefetch_related('categories', 'allowed_classes')
+        books = Book.objects.filter(organization=self.organization).prefetch_related('categories', 'allowed_classes')
         if self.action != 'list':
             return books
 
@@ -237,7 +278,7 @@ class BookViewSet(AdminViewMixin, viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=_book_payload(request))
         serializer.is_valid(raise_exception=True)
-        book = serializer.save()
+        book = serializer.save(organization=self.organization)
         return Response(BookSerializer(book, context=self.get_serializer_context()).data,
                         status=status.HTTP_201_CREATED)
 
@@ -331,7 +372,7 @@ class BookViewSet(AdminViewMixin, viewsets.ModelViewSet):
             ids = [uuid.UUID(str(value)) for value in ids]
         except ValueError:
             return Response({'detail': "Identifiants invalides."}, status=status.HTTP_400_BAD_REQUEST)
-        books = list(Book.objects.filter(id__in=ids))
+        books = list(Book.objects.filter(organization=self.organization, id__in=ids))
 
         if operation == 'clear_categories':
             for book in books:
@@ -352,10 +393,13 @@ class ClassViewSet(AdminViewMixin, viewsets.ModelViewSet):
     pagination_class = None
 
     def get_queryset(self):
-        return Class.objects.annotate(
+        return Class.objects.filter(organization=self.organization).annotate(
             student_count=Count('students', distinct=True),
             book_count=Count('accessible_books', distinct=True),
         ).order_by('name')
+
+    def perform_create(self, serializer):
+        serializer.save(organization=self.organization)
 
 
 class CategoryViewSet(AdminViewMixin, viewsets.ModelViewSet):
@@ -363,7 +407,13 @@ class CategoryViewSet(AdminViewMixin, viewsets.ModelViewSet):
     pagination_class = None
 
     def get_queryset(self):
-        return Category.objects.annotate(book_count=Count('books')).order_by('order', 'name')
+        return (
+            Category.objects.filter(organization=self.organization)
+            .annotate(book_count=Count('books')).order_by('order', 'name')
+        )
+
+    def perform_create(self, serializer):
+        serializer.save(organization=self.organization)
 
 
 # --- Eleves ------------------------------------------------------------------
@@ -374,7 +424,7 @@ class StudentViewSet(AdminViewMixin, viewsets.ModelViewSet):
     pagination_class = AdminPagination
 
     def get_queryset(self):
-        students = Student.objects.select_related('user', 'school_class')
+        students = Student.objects.filter(user__organization=self.organization).select_related('user', 'school_class')
         if self.action != 'list':
             return students
         params = self.request.query_params
@@ -416,14 +466,14 @@ class StudentViewSet(AdminViewMixin, viewsets.ModelViewSet):
         dry_run = str(request.data.get('dry_run', 'true')).lower() in ('1', 'true', 'oui', 'yes')
 
         try:
-            rows = student_import.parse(upload.read(student_import.MAX_BYTES + 1))
+            rows = student_import.parse(upload.read(student_import.MAX_BYTES + 1), self.organization)
         except student_import.StudentImportError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         error_count = sum(1 for row in rows if row['errors'])
         created = 0
         if not dry_run and not error_count:
-            student_import.create_students(rows)
+            student_import.create_students(rows, self.organization)
             created = len(rows)
 
         report_rows = []
@@ -449,7 +499,7 @@ class UserViewSet(AdminViewMixin, viewsets.ModelViewSet):
     pagination_class = AdminPagination
 
     def get_queryset(self):
-        users = User.objects.select_related('student_profile')
+        users = User.objects.filter(organization=self.organization).select_related('student_profile')
         if self.action != 'list':
             return users
         params = self.request.query_params
@@ -477,3 +527,42 @@ class UserViewSet(AdminViewMixin, viewsets.ModelViewSet):
         if (user.is_staff or user.is_superuser) and not actor.is_superuser:
             raise PermissionDenied("Seul un super-administrateur peut supprimer un compte administrateur.")
         user.delete()
+
+
+# --- Organisations (super-administrateurs) ----------------------------------
+
+
+class OrganizationViewSet(AdminViewMixin, viewsets.ModelViewSet):
+    """Etablissements de la plateforme. Reserve aux super-administrateurs."""
+
+    permission_classes = [IsSuperuser]
+    serializer_class = OrganizationSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        return Organization.objects.annotate(
+            user_count=Count('users', distinct=True),
+            student_count=Count('users__student_profile', distinct=True),
+            book_count=Count('books', distinct=True),
+            class_count=Count('classes', distinct=True),
+        ).order_by('name')
+
+    def perform_update(self, serializer):
+        if serializer.instance.pk == self.request.user.organization_id and serializer.validated_data.get('is_active') is False:
+            raise ValidationError({'is_active': "Vous ne pouvez pas désactiver votre propre organisation."})
+        serializer.save()
+
+    def perform_destroy(self, organization):
+        if organization.pk == self.request.user.organization_id:
+            raise ValidationError({'detail': "Vous ne pouvez pas supprimer votre propre organisation."})
+        try:
+            # Les domaines vides partent avec l'organisation ; livres, classes
+            # et comptes la protegent (on_delete=PROTECT).
+            with transaction.atomic():
+                organization.categories.filter(books__isnull=True).delete()
+                organization.delete()
+        except ProtectedError:
+            raise ValidationError({
+                'detail': "Cette organisation contient encore des livres, des classes ou des comptes. "
+                          "Désactivez-la plutôt.",
+            })

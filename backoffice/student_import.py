@@ -93,7 +93,7 @@ def _username_base(email: str) -> str:
     return re.sub(r'[^a-z0-9._-]', '', local.replace(' ', '.')) or 'eleve'
 
 
-def parse(raw: bytes):
+def parse(raw: bytes, organization):
     """Lit le fichier et renvoie les lignes verifiees, sans rien ecrire."""
     if len(raw) > MAX_BYTES:
         raise StudentImportError("Le fichier dépasse 2 Mo.")
@@ -115,9 +115,12 @@ def parse(raw: bytes):
     if len(body) > MAX_ROWS:
         raise StudentImportError(f"{len(body)} lignes : l'import est limité à {MAX_ROWS} élèves par fichier.")
 
-    classes = {_normalize(c.name): c for c in Class.objects.all()}
-    existing_emails = {e.lower() for e in User.objects.values_list('email', flat=True)}
-    existing_usernames = {u.lower() for u in User.objects.values_list('username', flat=True)}
+    # Classes et comptes de l'organisation seulement : un meme email peut
+    # exister dans un autre etablissement.
+    classes = {_normalize(c.name): c for c in Class.objects.filter(organization=organization)}
+    members = User.objects.filter(organization=organization)
+    existing_emails = {e.lower() for e in members.values_list('email', flat=True)}
+    existing_usernames = {u.lower() for u in members.values_list('username', flat=True)}
     seen_emails, seen_usernames = set(), set()
 
     results = []
@@ -195,9 +198,10 @@ def parse(raw: bytes):
 
 
 @transaction.atomic
-def create_students(rows):
+def create_students(rows, organization):
     for row in rows:
         user = User.objects.create_user(
+            organization=organization,
             username=row['username'],
             email=row['email'],
             password=row['password'],
