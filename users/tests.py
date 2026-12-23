@@ -79,32 +79,22 @@ class AuthenticationFlowTests(TestCase):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
         self.assertEqual(self.client.post(reverse("logout"), {}, format="json").status_code, 400)
 
-    def test_register_creates_user_with_hashed_password(self):
+    def test_public_registration_is_disabled(self):
+        # Les comptes sont crees par les administrateurs de chaque organisation.
         response = self.client.post(
-            reverse("register"),
-            {
-                "email": "nouveau@test.cd",
-                "username": "nouveau",
-                "full_name": "Nouvel Eleve",
-                "password": "unAutreMotDePasse123",
-                "password2": "unAutreMotDePasse123",
-            },
+            "/api/apps/users/register/",
+            {"email": "nouveau@test.cd", "username": "nouveau",
+             "password": "unAutreMotDePasse123", "password2": "unAutreMotDePasse123"},
             format="json",
         )
-        self.assertEqual(response.status_code, 201)
-        created = User.objects.get(email="nouveau@test.cd")
-        self.assertNotEqual(created.password, "unAutreMotDePasse123")
-        self.assertTrue(created.check_password("unAutreMotDePasse123"))
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(User.objects.filter(email="nouveau@test.cd").exists())
 
-    def test_register_rejects_mismatched_passwords(self):
-        response = self.client.post(
-            reverse("register"),
-            {
-                "email": "autre@test.cd",
-                "username": "autre",
-                "password": "unMotDePasse123",
-                "password2": "different123",
-            },
-            format="json",
-        )
-        self.assertEqual(response.status_code, 400)
+    def test_profile_email_cannot_be_changed(self):
+        tokens = self.login()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+        response = self.client.patch(reverse("user-profile"), {"email": "pirate@test.cd", "full_name": "Nouveau nom"},
+                                     format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotEqual(response.json()["email"], "pirate@test.cd")
+        self.assertEqual(response.json()["full_name"], "Nouveau nom")
